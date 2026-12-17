@@ -1,0 +1,15 @@
+{
+  "mode": "simulation",
+  "hardwareDirection": "inbound",
+  "serial": {
+    "path": "/dev/ttyUSB0",
+    "baudRate": 9600,
+    "parity": "none",
+    "stopBits": 1,
+    "slaveId": 1,
+    "flow": null,
+    "total": null,
+    "conductivity": null
+  },
+  "gpio": { "chip": null, "line": null, "activeLow": null }
+}

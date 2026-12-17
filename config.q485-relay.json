@@ -1,0 +1,26 @@
+{
+  "mode": "q485-relay",
+  "hardwareDirection": "inbound",
+  "serial": {
+    "path": "PORT 1 ← PORT 4 (FT8LB8Z8)",
+    "baudRate": 9600,
+    "parity": "none",
+    "stopBits": 1,
+    "slaveId": 1,
+    "flow": {
+      "address": 100
+    },
+    "total": {
+      "address": "108 + 110"
+    },
+    "conductivity": {
+      "address": 106
+    }
+  },
+  "gpio": {
+    "chip": "/dev/gpiochip0",
+    "inbound": 17,
+    "outbound": 27,
+    "activeLow": false
+  }
+}
