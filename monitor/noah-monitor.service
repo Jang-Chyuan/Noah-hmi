@@ -1,0 +1,16 @@
+[Unit]
+Description=NaOH read-only Tailscale dashboard
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=%h/.config/noah-monitor.env
+ExecStart=/bin/bash %h/Noah-hmi/monitor/start.sh
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+MemoryMax=256M
+CPUQuota=30%
+
+[Install]
+WantedBy=default.target

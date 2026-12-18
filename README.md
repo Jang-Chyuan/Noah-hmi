@@ -154,3 +154,12 @@ python3 hmi.py
 - Google 雲端硬碟初次使用請按「連結 Google 雲端硬碟」，再點授權連結，完成 Google 登入後返回 HMI 按「確認上傳」。檔案放在授權帳號的 NaOH 資料夾。此 Pi 使用 ~/.local/bin/rclone 和專用 ~/.config/noah-hmi/drive.conf，請保護設定檔中的授權資訊。取消授權可到 Google 帳戶的第三方連結設定操作。
 
 外部傳送由使用者按下確認才執行。報表可能包含廠商及輸送紀錄，確認收件地址與目的帳號後再送出。
+
+### Tailscale 遠端唯讀監控
+
+- 現場 HMI 維持 `127.0.0.1:3000`。請勿將此埠配置為 Serve 或 Funnel 目標。
+- `monitor/server.js` 獨立監聽 `127.0.0.1:3310`，只讀取 `data/q485-relay.sqlite`。以 Tailscale Serve 的 HTTPS 443 對應此埠，保持 Funnel 關閉。僅使用 Tailscale 可信代理送入的 `Tailscale-User-Login`，拒絕其他帳號、未帶身分及標籤裝置。本機程式可自行產生該標頭，需信任 Pi 本機使用者。
+- 允許的帳號在 `~/.config/noah-monitor.env`，格式為 `MONITOR_LOGIN=登入名稱`。限單一帳號，不含密碼。變更後執行 `systemctl --user restart noah-monitor`。此入口不需要 HMI 管理員密碼。
+- 系統讀取雙向 ID 02、03 的最後取樣。超過 5 秒的資料會隱藏。指令狀態無法確認實體馬達運轉。達標批次含廠商名稱，依台灣時間查詢，最新 500 筆可下載 Excel。警報為最近 8 筆歷史紀錄。頁面不提供控制、設定、通訊錄或郵件功能。
+- 在 Pi 的 `~/Noah-hmi` 以 Node 24 執行 `node monitor/server.test.js` 可測試。設定帳號後執行 `systemctl --user enable --now "$PWD/monitor/noah-monitor.service"`，以 `tailscale serve status` 核對現有分享，再以 `sudo tailscale serve --bg --https=443 http://127.0.0.1:3310` 啟用專用入口。HTTPS 憑證會將裝置網域名稱列入公開憑證紀錄。
+- 停用此私有入口可執行 `sudo tailscale serve --https=443 off`，再執行 `systemctl --user disable --now noah-monitor`。不需重新啟動現場 HMI。

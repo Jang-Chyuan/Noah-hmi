@@ -1,0 +1,31 @@
+*{box-sizing:border-box}
+body{margin:0;background:#0d1721;color:#edf6fa;font:16px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums;color-scheme:dark}
+main,header{width:min(1150px,94%);margin:auto}
+header,.line,article>div,form{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #304459;padding:18px 0;margin-bottom:24px;font-size:19px}
+header span,b{background:#112e36;color:#64e6c6;padding:5px 12px;border-radius:8px;font-size:15px}
+h1,h2{margin:0;font-size:24px}h2{font-size:19px}
+p,small,label,th,time{color:#aec1d0;font-size:14px}
+p{margin:6px 0 16px}
+#lanes{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+article,section{border-radius:14px;padding:20px;background:#192938;min-width:0}
+article{--accent:#58ddbf;border-top:4px solid var(--accent)}
+article+article{--accent:#83ceff}
+article h2,article strong{color:var(--accent)}
+article strong{font-size:clamp(32px,4vw,48px);margin-right:8px}
+article p{margin:14px 0 0}
+article footer{display:flex;justify-content:space-between;border-top:1px solid #334658;margin-top:12px;padding-top:12px;font-size:18px;flex-wrap:wrap;gap:10px}
+section{margin:16px 0}
+form{justify-content:flex-start;align-items:end;margin-top:14px}
+input,select,button,a{display:block;border:1px solid #476076;background:#10202e;color:inherit;font:inherit;border-radius:7px;padding:10px 12px;min-height:44px;margin-top:4px}
+input{width:136px;color:#fff;font-size:16px}
+button,a{cursor:pointer;text-decoration:none;background:#204866;color:white}
+a{background:#166351} [hidden]{display:none}
+.scroll{overflow:auto;max-height:380px}
+table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:15px}
+th,td,#alarms div{padding:10px;border-bottom:1px solid #304457}
+th{position:sticky;top:0;background:#203344}
+td:nth-child(6),#status{color:#58ddbf}
+time{margin-right:16px;white-space:nowrap}
+#status.warn,.warn{color:#ffbc73}
+@media(max-width:720px){#lanes{grid-template-columns:1fr}article,section{padding:14px}header{margin-bottom:14px}h2{font-size:17px}article footer{font-size:16px}}
