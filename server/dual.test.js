@@ -107,7 +107,7 @@ test('dual SQLite snapshots both partners and simultaneous completions',async()=
   const db=new DatabaseSync(':memory:')
   const history=completedBatches(db)
   let command
-  const d=createDual({pump:false,gpioOk:true},async()=>{},()=>{},v=>command=v,history.save)
+  const d=createDual({density:0.9,pump:false,gpioOk:true},async()=>{},()=>{},v=>command=v,history.save)
   const owner={readyState:1,lastSeen:performance.now()}
   const sample=(a,b)=>d.sample({panel:'p',received:Date.now(),pair:{token:command?.token,
     readings:[{liters:a,flow:0},{liters:b,flow:0}]}})
@@ -117,6 +117,7 @@ test('dual SQLite snapshots both partners and simultaneous completions',async()=
   await sample(5268,3048)
   await sample(5268,3048)
   const rows=db.prepare('SELECT * FROM completed_batches ORDER BY station').all()
+  assert.deepEqual(rows.map(r=>[r.density,r.weight_kg]),[[0.9,900],[0.9,450]])
   assert.deepEqual(rows.map(r=>[r.direction,r.partner_name,r.before_l,r.liters,r.after_l]),[
     ['inbound','甲供料商',4268,1000,5268],['outbound','乙取料商',2548,500,3048]])
   db.close()

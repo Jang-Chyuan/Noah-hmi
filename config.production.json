@@ -1,0 +1,23 @@
+{
+  "mode": "production",
+  "serial": {
+    "path": "/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FT8LB8Z8-if01-port0",
+    "baudRate": 9600,
+    "dataBits": 8,
+    "parity": "none",
+    "stopBits": 1,
+    "slaveId": 1,
+    "model": "KFD9000",
+    "fc": 4,
+    "address": 4112,
+    "count": 22,
+    "outboundId": null,
+    "outboundCounter": null
+  },
+  "gpio": {
+    "chip": "/dev/gpiochip0",
+    "inbound": 17,
+    "outbound": 27,
+    "activeLow": false
+  }
+}

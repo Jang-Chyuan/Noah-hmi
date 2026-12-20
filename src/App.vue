@@ -1,11 +1,15 @@
 <script setup>
+import DensityInput from './DensityInput.vue'
+import {useDensity} from './useDensity.js'
 import PartnerPicker from './PartnerPicker.vue'
-import { partnerId } from './partner.js'
+import RequiredText from './RequiredText.vue'
+import { batchRequirement, validTarget } from './partner.js'
+import OperatingMode from './OperatingMode.vue'
 import SettingsTabs from './SettingsTabs.vue'
 import PanelClock from './PanelClock.vue'
 import { time } from './time.js'
 import History from './History.vue'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 const emit = defineEmits(['logout', 'session-ended', 'change-direction'])
 const props = defineProps({
@@ -20,20 +24,34 @@ const operation = computed(() => outbound.value ? '卸料' : '進料')
 const diagramX = x => outbound.value ? 800 - x : x
 
 import PanelNav, { tabs } from './PanelNav.vue'
-const metrics = [['flow', '即時流量', 'L/min', 2], ['total', '流量計總累積', 'L', 0], ['conductivity', '導電率', 'µS/cm', 0]]
+const metrics = [['flow', '即時流量', 'L/min', 2], ['total', '流量計總累積', 'L', 0], ['density', '流體密度', 'kg/L', 3]]
 const page = ref('home')
 const state = ref({})
 const connected = ref(false)
+const density=useDensity(state,connected,emit)
 const busy = ref(false)
 const target = ref(null)
+const partner = ref(null)
+const confirmed = ref(false)
 const rate = ref(null)
 const directionAllowed = computed(() => state.value.simulation || state.value.relayTest || state.value.hardwareDirection === props.direction)
 const currentBatch = computed(() => state.value.batch?.direction === displayDirection.value ? state.value.batch : null)
 const paused = computed(() => currentBatch.value?.status === 'stopped' && !currentBatch.value.jog)
+const completed = computed(() => state.value.batch?.status==='complete')
+const batchLocked = computed(() => paused.value || completed.value || running.value)
 const targetInput = computed({
-  get: () => paused.value || (currentBatch.value?.status === 'running' && !currentBatch.value.jog)
+  get: () => currentBatch.value && !currentBatch.value.jog && batchLocked.value
     ? currentBatch.value.target : target.value,
   set: value => { target.value = value }
+})
+const missing = computed(()=>density.missing || batchRequirement(confirmed.value,partner.value?.id,targetInput.value,outbound.value,!!state.value.linked))
+watch(()=>currentBatch.value?.status,(status,previous)=>{
+  if(status==='complete') confirmed.value=false
+  if((previous==='running' && status==='fault') || (previous && !status)){
+    target.value=null
+    partner.value=null
+    confirmed.value=false
+  }
 })
 const otherDirectionRunning = computed(() => state.value.pump === true && !currentBatch.value)
 const remainingVolume = computed(() => {
@@ -47,7 +65,7 @@ const tankProgress = computed(() => {
   return Math.min(1, Math.max(0, volume / batch.target))
 })
 const truckProgress = computed(() => connected.value && currentBatch.value && !currentBatch.value.jog ? 1 - tankProgress.value : 0)
-const batchLabel = computed(() => ({ running: currentBatch.value?.jog ? `${operation.value}點動` : `${operation.value}中`, complete: '達標停止', stopped: currentBatch.value?.jog ? '手動停止' : '已暫停', fault: '異常停止' }[currentBatch.value?.status] ?? '待啟動'))
+const batchLabel = computed(() => ({ running: currentBatch.value?.jog ? `${operation.value}點動` : `${operation.value}中`, complete: '已達標，請重設', stopped: currentBatch.value?.jog ? '手動停止' : '已暫停', fault: '異常停止' }[currentBatch.value?.status] ?? '待啟動'))
 const error = ref('')
 const events = ref([])
 const settings = ref(null)
@@ -77,6 +95,9 @@ function connect() {
   socket = new WebSocket(`ws://${location.host}/live`)
   socket.onmessage = event => {
     state.value = JSON.parse(event.data)
+    if (currentBatch.value?.partner && batchLocked.value) {
+      partner.value=currentBatch.value.partner
+    }
     if (state.value.relayKey) relayKey = state.value.relayKey
     if (state.value.relayTest && socket.readyState === 1) socket.send('alive')
     if (rate.value === null && state.value.simulation) rate.value = state.value.simulatedRate
@@ -87,6 +108,7 @@ function connect() {
     }
   }
   socket.onclose = async () => {
+    confirmed.value = false
     connected.value = false
     if (disposed) return
     try {
@@ -106,15 +128,20 @@ async function request(url, options) {
 }
 async function control(action) {
   if (busy.value) return
+  if (['start','resume'].includes(action) && completed.value) return
+  if (['start','resume'].includes(action) && missing.value) {
+    error.value=missing.value
+    return
+  }
   busy.value = true
   error.value = ''
   try {
     const response = await request('/api/control', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, relayKey,
-        partnerId:action==='start'?partnerId(props.username, props.direction==='outbound'):null, target: action === 'resume' ? currentBatch.value.target : typeof target.value === 'number' ? target.value : null, rate: rate.value, direction: props.direction })
+        density:density.draft,confirmed:confirmed.value,partnerId:partner.value?.id, target: action === 'resume' ? currentBatch.value.target : typeof target.value === 'number' ? target.value : null, rate: rate.value, direction: props.direction })
     })
     state.value = await response.json()
-    if (action === 'reset') target.value = null
+    if (action === 'reset') {target.value=null; partner.value=null; confirmed.value=false}
   } catch (problem) {
     error.value = problem.message
   } finally {
@@ -192,14 +219,18 @@ onUnmounted(() => {
         <button class="logout" type="button" @click="emit('logout')">{{ username }} 登出</button>
       </div>
     </header>
+    <div class="warning" v-if="completed && !currentBatch">請返回{{ state.batch.direction==='inbound'?'進料':'卸料' }}頁重設已達標批次。</div>
     <div class="warning" v-if="state.dual?.busy">雙向輸送使用中，單向控制已鎖定。請返回首頁進入雙向頁。</div>
 
     <main v-if="page === 'home'" class="dashboard">
       <div class="metrics">
         <article v-for="[key, label, unit, digits] in metrics" :key="key">
+          <DensityInput v-if="key==='density'" :field="density" />
+          <template v-else>
           <span>{{ state.linked && key === 'total' ? '正向累積' : label }}</span>
           <strong>{{ number(connected ? state[key] : null, digits) }}</strong>
           <small>{{ unit }}</small>
+          </template>
         </article>
       </div>
       <div class="diagram">
@@ -251,6 +282,7 @@ onUnmounted(() => {
     <main v-else class="page">
       <h2>{{ tabs.find(([key]) => key === page)[1] }}{{ page === 'manual' ? '控制' : '' }}</h2>
       <template v-if="page === 'manual'">
+        <DensityInput :field="density" />
         <div class="manual-state">
           <strong>{{ pumpLabel }}</strong>
           <span>{{ operation }}狀態　{{ connected ? (otherDirectionRunning ? '另一方向輸送中' : batchLabel) : '連線中斷' }}</span>
@@ -283,16 +315,7 @@ onUnmounted(() => {
         </div>
       </template>
       <SettingsTabs v-if="page==='settings'" @session-ended="emit('session-ended')">
-        <dl v-if="settings" class="settings">
-          <dt>執行模式</dt><dd>{{ settings.mode === 'q485-relay' ? 'RS485 ＋ 實體繼電器（空載）' : settings.mode === 'q485' ? 'RS485 聯動（無 GPIO）' : settings.mode === 'simulation' ? '模擬' : '硬體' }}</dd>
-          <dt>RS485 裝置</dt><dd>{{ settings.serial.path }}</dd>
-          <dt>Modbus RTU</dt><dd>{{ settings.serial.baudRate }} bps · 站號 {{ settings.serial.slaveId }} · {{ settings.serial.parity }}</dd>
-          <dt>即時／累積／導電率位址</dt><dd>{{ [settings.serial.flow, settings.serial.total, settings.serial.conductivity].map(register => register?.address ?? '未設定').join(' / ') }}</dd>
-          <dt>硬體輸送方向</dt><dd>{{ state.relayTest ? 'Q1 進料 / Q2 卸料' : settings.hardwareDirection === 'outbound' ? '儲存槽 → 運輸車' : '運輸車 → 儲存槽' }}</dd>
-          <dt>GPIO 輸出</dt><dd>{{ settings.gpio.chip ?? '未設定' }} {{ state.relayTest ? '17 / 27 高電位吸合' : settings.gpio.line }}</dd>
-          <dt>取樣間隔</dt><dd>{{ settings.period / 1000 }} 秒 ＋ 讀取耗時</dd>
-          <dt>套用設定</dt><dd>{{ state.linked ? '請在左側 Q 系列視窗調整流量' : '修改 config.local.json 後重新啟動服務' }}</dd>
-        </dl>
+        <OperatingMode v-if="settings" @saved="settings.selected=$event" :settings="settings" @session-ended="emit('session-ended')" />
       </SettingsTabs>
     </main>
 
@@ -307,19 +330,23 @@ onUnmounted(() => {
       </label>
       <button type="submit" :disabled="busy || !connected">套用流量</button>
     </form>
+    <label v-if="page==='home' || page==='manual'" class="batch-confirm">
+      <input v-model="confirmed" type="checkbox" required :disabled="running || completed || busy">
+      <RequiredText :value="confirmed">確認進入系統控制</RequiredText>
+    </label>
     <form v-if="page === 'home' || page === 'manual'" class="controls batch-controls" @submit.prevent="control(paused ? 'resume' : 'start')">
       <PartnerPicker inline :directory="props.direction==='outbound'?'recipients':'suppliers'"
-        :label="props.direction==='outbound'?'取料商':'供料商'" :username="username"
-        :locked="running || busy" @session-ended="emit('session-ended')"/>
-      <label>{{ outbound ? '卸入運輸車' : '卸入儲存槽' }}目標量（L）
+        :label="props.direction==='outbound'?'取料商':'供料商'" v-model="partner"
+        :locked="batchLocked || busy" @session-ended="emit('session-ended')"/>
+      <label><RequiredText :value="validTarget(targetInput,!!state.linked)?targetInput:null">{{ outbound ? '卸入運輸車' : '卸入儲存槽' }}目標量（L）</RequiredText>
         <input v-model.number="targetInput" type="number" inputmode="decimal" min="1" :step="state.linked ? 1 : 'any'" required
-          placeholder="輸入 L" :disabled="busy || running || paused">
+          placeholder="輸入 L" :disabled="busy || batchLocked">
       </label>
       <div class="batch-summary" aria-live="polite">
         <strong>{{ connected ? (otherDirectionRunning ? '另一方向輸送中' : batchLabel) : '連線中斷' }}</strong>
         <span v-if="connected && currentBatch">{{ number(currentBatch.liters, 0) }}<template v-if="!currentBatch.jog"> / {{ number(currentBatch.target, 0) }}</template> L</span>
       </div>
-      <button class="start" type="submit" :disabled="busy || running || state.dual?.busy || !connected || !state.meterOk || !state.gpioOk || !directionAllowed">{{ paused ? '繼續' : '啟動' }}{{ operation }}</button>
+      <button class="start" type="submit" :disabled="completed || !!missing || busy || running || state.dual?.busy || !connected || !state.meterOk || !state.gpioOk || !directionAllowed">{{ paused ? '繼續' : '啟動' }}{{ operation }}</button>
       <button class="stop" type="button" :disabled="busy || !connected || !state.gpioOk" @click="control('stop')">{{ state.dual?.busy ? "兩路停止" : "停止" }}</button>
       <button class="reset" type="button" :disabled="busy || !connected || state.pump !== false || !currentBatch" @click="control('reset')">重設</button>
     </form>

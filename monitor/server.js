@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
+import { selectedMode } from '../server/modes.js'
 import { time, dateRange } from '../src/time.js'
 import ExcelJS from 'exceljs'
 
@@ -11,9 +12,11 @@ export function openMonitor(path, login) {
   db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=300')
   const assets = new Map(['index.html','screen.js','screen.css'].map((name,i) =>
     [i ? '/'+name : '/', [['text/html','text/javascript','text/css'][i],readFileSync(new URL(name,import.meta.url))]]))
-  const latest = db.prepare('SELECT ts,flow2,meter2,ec2,run2,flow3,meter3,ec3,run3 FROM dual_samples ORDER BY ts DESC LIMIT 1')
+  const latest = db.prepare('SELECT * FROM dual_samples ORDER BY ts DESC LIMIT 1')
   const alarms = db.prepare("SELECT ts,message FROM events WHERE level='alarm' ORDER BY id DESC LIMIT 8")
-  const history = db.prepare(`SELECT direction,station,partner_name,before_l,started,liters,reached,after_l
+  const mass=db.prepare('PRAGMA table_xinfo(completed_batches)').all().some(f=>f.name==='weight_kg')
+    ? 'density,weight_kg' : 'NULL AS density,NULL AS weight_kg'
+  const history = db.prepare(`SELECT direction,station,partner_name,before_l,started,liters,${mass},reached,after_l
     FROM completed_batches WHERE reached BETWEEN ? AND ? AND (?='all' OR direction=?)
     ORDER BY reached DESC,id DESC LIMIT 500`)
   const server = createServer(async (req,res) => {
@@ -38,7 +41,7 @@ export function openMonitor(path, login) {
       if (route==='/live') {
         const row=latest.get()
         const age=Date.now()-row?.ts
-        return json({sample:age>=0 && age<5000 ? row : null,last:row?.ts,alarms:alarms.all()})
+        return json({production:path==='data/production.sqlite',sample:age>=0 && age<5000 ? row : null,last:row?.ts,alarms:alarms.all()})
       }
       if (!['/batches','/batches.xlsx'].includes(route)) return send(404,'找不到頁面')
       const q=new URLSearchParams(query)
@@ -47,13 +50,14 @@ export function openMonitor(path, login) {
       let range
       try { range=dateRange(q.get('from'),q.get('to')) } catch(e) { return send(400,e.message) }
       const rows=history.all(Number(range.get('from')), Number(range.get('to') ?? Date.now()),dir,dir)
-        .map(r=>[r.direction==='inbound'?'進料':'卸料',r.station,r.partner_name||'未選擇',r.before_l,time(r.started),r.liters,time(r.reached),r.after_l])
+        .map(r=>[r.direction==='inbound'?'進料':'卸料',r.station,r.partner_name||'未選擇',r.before_l,time(r.started),r.liters,r.density,r.weight_kg,time(r.reached),r.after_l])
       if (route==='/batches') return json(rows)
       const workbook=new ExcelJS.Workbook()
       const sheet=workbook.addWorksheet('達標批次')
-      sheet.addRow(['方向','站號','廠商','開始前累計 L','開始時間','本次量 L','達標時間','達標後累計 L'])
+      sheet.addRow(['方向','站號','廠商','開始前累計 L','開始時間','本次量 L','流體密度 kg/L','重量 kg','達標時間','達標後累計 L'])
       sheet.addRows(rows)
-      sheet.columns.forEach((c,i)=>c.width=[10,8,28,20,24,16,24,20][i])
+      sheet.getColumn(7).numFmt='0.000'
+      sheet.columns.forEach((c,i)=>c.width=[10,8,28,20,24,16,20,16,24,20][i])
       const data=await workbook.xlsx.writeBuffer()
       res.setHeader('Content-Disposition','attachment; filename="NaOH-batches.xlsx"')
       send(200,Buffer.from(data),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -63,4 +67,9 @@ export function openMonitor(path, login) {
   server.on('close',()=>db.close())
   return server
 }
-if (import.meta.main) openMonitor('data/q485-relay.sqlite',process.env.MONITOR_LOGIN).listen(3310,'127.0.0.1')
+if (import.meta.main) {
+  const mode=selectedMode('data/active-mode')
+  openMonitor('data/'+mode+'.sqlite',process.env.MONITOR_LOGIN).listen(3310,'127.0.0.1')
+  // systemd reopens the correct read-only database after a backend mode change.
+  setInterval(()=>{ if(selectedMode('data/active-mode')!==mode) process.exit(0) },1000).unref()
+}

@@ -125,3 +125,5 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @media(min-width:651px){
   .batch-controls {grid-template-columns: minmax(92px,1.25fr) minmax(126px,1.5fr) minmax(86px,1.1fr) 1fr .8fr .8fr}
 }
+.batch-confirm {display:flex;align-items:center;gap:7px;cursor:pointer;font-size:15px}
+.batch-confirm input[type=checkbox] {width:22px;height:22px;margin:0;accent-color:#179467}

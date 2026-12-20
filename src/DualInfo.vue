@@ -1,4 +1,5 @@
 <script setup>
+import OperatingMode from './OperatingMode.vue'
 import SettingsTabs from './SettingsTabs.vue'
 import { ref, watch, onUnmounted, nextTick } from 'vue'
 import { tabs } from './PanelNav.vue'
@@ -9,9 +10,13 @@ const props = defineProps({ page:String, state:Object })
 const emit = defineEmits(['session-ended'])
 const rows = ref([]), settings = ref(null)
 const error = ref(''), plot = ref(null), metric = ref('flow')
-const fields = { flow:'瞬時流量 L/min', meter:'流量計總累積 L', ec:'導電率 µS/cm' }
+const fields = { flow:'瞬時流量 L/min', meter:'流量計總累積 L', density:'流體密度設定值 kg/L' }
 let chart, observer, version = 0, trend = []
 
+function label(i){
+  if(props.state.production) return i===2?'進料 ID 1':props.state.stations[1]?'卸料 ID '+props.state.stations[1]:'卸料未指定'
+  return i===2?'進料 ID 02':'卸料 ID 03'
+}
 function draw() {
   if (!chart) return
   chart.setOption({
@@ -19,16 +24,16 @@ function draw() {
     grid:{left:15, right:25, top:18, bottom:10, containLabel:true},
     xAxis:{type:'category', data:trend.map(r => time(r.ts)), axisLabel:{formatter:v=>v.replace(' ','\n'),color:'#adc1d1',hideOverlap:true}},
     yAxis:{type:'value',axisLabel:{color:'#adc1d1'},splitLine:{lineStyle:{color:'#314659'}}},
-    series:[2,3].map(i => ({type:'line',name:i===2?'進料 ID 02':'卸料 ID 03',
+    series:metric.value==='density'?[{type:'line',name:fields.density,step:'end',showSymbol:false,data:trend.map(r=>r.density)}]:[2,3].map(i => ({type:'line',name:label(i),
       showSymbol:false,data:trend.map(r=>r[metric.value+i])}))
-  })
+  },{replaceMerge:['series']})
 }
 watch(()=>props.state.ts, ts=>{
   const d=props.state.dual
   if(!chart || !d || !ts || trend.at(-1)?.ts>=ts) return
-  const row={ts}
-  for(const l of d.lanes) for(const k of Object.keys(fields))
-    row[k+l.station]=d.ready?l[k]:null
+  const row={ts,density:props.state.density}
+  for(const [i,l] of d.lanes.entries()) for(const k of ['flow','meter'])
+    row[k+(i+2)]=d.ready && l.station!==null?l[k]:null
   trend.push(row)
   while(trend[0]?.ts<ts-300000) trend.shift()
   draw()
@@ -82,7 +87,8 @@ onUnmounted(dispose)
     <template v-if="page==='trend'">
       <div class="filters">
         <label>最近 5 分鐘<select v-model="metric" @change="draw"><option v-for="(v,k) in fields" :key="k" :value="k">{{ v }}</option></select></label>
-        <span style="color:#52e2bd">● 進料 ID 02</span><span style="color:#74caff">● 卸料 ID 03</span>
+        <span v-if="metric==='density'">進料、卸料共用設定值</span>
+        <template v-else><span style="color:#52e2bd">● {{ label(2) }}</span><span style="color:#74caff">● {{ label(3) }}</span></template>
       </div>
       <div class="chart" ref="plot"></div>
     </template>
@@ -94,14 +100,7 @@ onUnmounted(dispose)
       </table></div>
     </template>
     <SettingsTabs v-if="page==='settings'" @session-ended="emit('session-ended')">
-      <dl v-if="settings" class="settings">
-        <dt>模式</dt><dd>{{ state.relayTest?'實體繼電器空載測試':'RS485 聯動，GPIO 停用' }}</dd>
-        <dt>進料</dt><dd>ID 02 · Q1 / GPIO17</dd>
-        <dt>卸料</dt><dd>ID 03 · Q2 / GPIO27</dd>
-        <dt>RS485</dt><dd>{{ settings.serial.path }} · {{ settings.serial.baudRate }} 8N1</dd>
-        <dt>讀取</dt><dd>FC04 · 100–119 · 每 {{ settings.period }} ms 取樣</dd>
-        <dt>流量與導電率</dt><dd>請在 Q 系列雙路模擬視窗設定</dd>
-      </dl>
+      <OperatingMode v-if="settings" @saved="settings.selected=$event" :settings="settings" @session-ended="emit('session-ended')" />
     </SettingsTabs>
   </section>
 </template>

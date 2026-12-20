@@ -1,3 +1,10 @@
+import {finishedBatch} from './finished.js'
+import {densityLocked,densityRequirement} from '../src/density.js'
+import {densitySamples,densitySetting,resetBatch} from './density.js'
+import { batchRequirement } from '../src/partner.js'
+import {detector} from './port2.js'
+import { productionMeter, productionStations } from './production.js'
+import { selectedMode, saveMode } from './modes.js'
 import { gmail } from './gmail.js'
 import { deliver, driveRoutes } from './delivery.js'
 import { completedBatches } from './completed.js'
@@ -8,7 +15,7 @@ import { readQ485, commandMotor, stoppedReading } from './q485.js'
 import express from 'express'
 import ExcelJS from 'exceljs'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { WebSocketServer } from 'ws'
@@ -26,20 +33,30 @@ try {
 const configPath = process.env.HMI_CONFIG || 'config.local.json'
 if (process.env.HMI_CONFIG && !existsSync(configPath)) throw new Error('找不到 HMI_CONFIG')
 const config = JSON.parse(readFileSync(existsSync(configPath) ? configPath : 'config.example.json', 'utf8'))
-if (!['simulation', 'hardware', 'q485', 'q485-relay'].includes(config.mode)) throw new Error('無效的 mode')
+if (!['simulation', 'hardware', 'q485', 'q485-relay', 'production'].includes(config.mode)) throw new Error('無效的 mode')
+const production = config.mode === 'production'
+const modePath = resolve('data/operation-mode')
+if (production && (process.env.HMI_REAL_METERS !== 'confirmed' || selectedMode(modePath) !== 'production'))
+  throw Error('請使用正式模式啟動程序並確認實表接線')
 const relayTest = config.mode === 'q485-relay'
-const linked = config.mode === 'q485' || relayTest
-const simulation = config.mode !== 'hardware' && !relayTest
+const linked = config.mode === 'q485' || relayTest || production
+const simulation = config.mode !== 'hardware' && !relayTest && !production
 const internalMeter = config.mode === 'simulation'
 const { serial, gpio } = config
-const hardwareDirection = config.hardwareDirection ?? 'inbound'
+const outboundPath=resolve('data/port2-outbound.json')
+let outbound=existsSync(outboundPath) ? JSON.parse(readFileSync(outboundPath,'utf8')) : null
+if(production && outbound){
+  serial.outboundId=outbound.id
+  serial.outboundCounter=outbound.counter
+}
+const hardwareDirection = production ? 'bidirectional' : config.hardwareDirection ?? 'inbound'
 const directionNames = { inbound: '運輸車 → 儲存槽', outbound: '儲存槽 → 運輸車' }
-if (typeof hardwareDirection !== 'string' || !Object.hasOwn(directionNames, hardwareDirection)) {
+if (!production && (typeof hardwareDirection !== 'string' || !Object.hasOwn(directionNames, hardwareDirection))) {
   throw new Error('無效的硬體輸送方向')
 }
-if (relayTest) {
+if (relayTest || production) {
   if (gpio?.chip !== '/dev/gpiochip0' || gpio.inbound !== 17 || gpio.outbound !== 27 || gpio.activeLow !== false) {
-    throw new Error('空載測試限 GPIO17 / GPIO27，高電位吸合')
+    throw new Error('繼電器模式限 GPIO17 / GPIO27，高電位吸合')
   }
 } else if (!simulation) {
   if (!serial?.flow || !serial.total || !serial.path?.startsWith('/dev/') || !Number.isInteger(serial.slaveId) ||
@@ -74,8 +91,9 @@ db.exec(`
     id INTEGER PRIMARY KEY, ts INTEGER, level TEXT, message TEXT
   );
 `)
-const addSample = db.prepare('INSERT INTO samples VALUES (?, ?, ?, ?, ?)')
-const addDual = db.prepare('INSERT INTO dual_samples VALUES (?,?,?,?,?,?,?,?,?)')
+const {single:addSample,dual:addDual}=densitySamples(db)
+const densityConfig=densitySetting(db)
+const finished=finishedBatch(db)
 const selectDual = db.prepare('SELECT * FROM dual_samples WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT ?')
 const addEvent = db.prepare('INSERT INTO events (ts, level, message) VALUES (?, ?, ?)')
 const selectSamples = db.prepare('SELECT * FROM samples WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT ?')
@@ -85,8 +103,8 @@ const origin = `http://127.0.0.1:${port}`
 const app = express()
 const server = createServer(app)
 const wss = new WebSocketServer({ noServer: true })
-const state = { ts: Date.now(), simulation, linked, relayTest, hardwareDirection, flow: null, total: null, conductivity: null,
-  pump: false, meterOk: false, gpioOk: simulation, storageOk: true, batch: null, simulatedRate: internalMeter ? 58.333 : null }
+const state = { density:densityConfig.read(), stations:production?productionStations(serial):undefined, ts: Date.now(), simulation, linked, relayTest, production, hardwareDirection, flow: null, total: null, conductivity: null,
+  pump: false, meterOk: false, gpioOk: simulation, storageOk: true, batch: finished.read(), simulatedRate: internalMeter ? 58.333 : null }
 const completed = completedBatches(db)
 function saveCompleted(batch) {
   try {
@@ -106,8 +124,8 @@ let baseline
 let lastTotal
 let relay
 const dual = linked ? createDual(state, async (enabled, command) => {
-  if (relayTest) await relay.set(enabled, command)
-}, record, undefined, saveCompleted) : null
+  if (relayTest || production) await relay.set(enabled, command)
+}, record, undefined, saveCompleted, lane=>resetBatch(db,state,densityConfig,finished,lane)) : null
 let demo
 let queue = Promise.resolve()
 let closing = false
@@ -149,7 +167,7 @@ async function setPump(enabled, run) {
   if (!state.gpioOk) throw new Error('GPIO 無法控制，請檢查輸出')
   if (!simulation) await relay.set(enabled, run?.direction)
   if (!enabled) owner = null
-  if (linked) {
+  if (linked && !production) {
     try { commandMotor(enabled ? run : null) }
     catch (error) {
       if (relayTest && enabled) await relay.set(false)
@@ -185,6 +203,13 @@ async function endBatch(status, message) {
       message = '停機時已達目標量'
     }
     state.batch.status = status
+    if(status==='complete'){
+      try { finished.save(state.batch) }
+      catch(error){
+        console.error(error)
+        record('alarm','達標鎖定無法寫入，重啟服務前請確認批次')
+      }
+    }
   }
   record(status === 'fault' ? 'alarm' : 'info', message)
 }
@@ -205,11 +230,11 @@ async function trackBatch(total, reached = Date.now()) {
   }
 }
 
-const meter = linked || simulation ? null : makeMeter(serial)
+const meter = production ? productionMeter(serial) : linked || simulation ? null : makeMeter(serial)
 let simulatedAt = Date.now()
 let simulatedTotal = db.prepare('SELECT total FROM samples ORDER BY ts DESC LIMIT 1').get()?.total ?? 1280
 if (!simulation) {
-  relay = await makeRelay(gpio, relayFailed, relayTest)
+  relay = await makeRelay(gpio, relayFailed, relayTest || production)
   state.gpioOk = true
 }
 function accrueSimulation() {
@@ -217,7 +242,7 @@ function accrueSimulation() {
   if (state.pump) simulatedTotal += state.simulatedRate * (now - simulatedAt) / 60000
   simulatedAt = now
 }
-const period = linked ? 500 : 2000
+const period = production ? 200 : linked ? 500 : 2000
 async function sample() {
   try {
     let reading
@@ -226,12 +251,13 @@ async function sample() {
       const flow = state.pump ? state.simulatedRate : 0
       reading = { flow, total: simulatedTotal, conductivity: 256 }
     } else {
-      reading = linked ? readQ485() : await meter.sample()
+      reading = linked && !production ? readQ485() : await meter.sample()
     }
     if (dual) {
       await dual.sample(reading)
       delete reading.pair
     }
+    if (production && !state.dual.ready) throw Error(state.dual.error)
     if (!state.meterOk && state.ts !== startedAt) record('info', '流量計通訊恢復')
     Object.assign(state, reading, { meterOk: true })
     await trackBatch(reading.total, reading.received)
@@ -246,20 +272,20 @@ async function sample() {
     }
     if (internalMeter && !state.pump) state.flow = 0
   } catch (error) {
-    if (dual) await dual.fault('RS485 或控制異常').catch(relayFailed)
-    if (state.meterOk || state.ts === startedAt) record('alarm', '流量計通訊異常')
+    if (dual) await dual.fault(production ? '實表或控制異常：'+error.message : 'RS485 或控制異常').catch(relayFailed)
+    if (state.meterOk || state.ts === startedAt) record('alarm', production ? 'PORT 2 無法運轉 · '+error.message : '流量計通訊異常')
     Object.assign(state, { meterOk: false, flow: null, total: null, conductivity: null })
     if (state.pump === true) await endBatch('fault', '流量計異常，已停止液鹼卸料').catch(relayFailed)
     if (!linked) console.error(error.message)
   }
   state.ts = Date.now()
   try {
-    addSample.run(state.ts, state.flow, state.total, state.conductivity, state.pump === null ? null : Number(state.pump))
+    addSample.run(state.ts, state.flow, state.total, production ? (state.gpioOk ? Number(state.dual.lanes.some(l=>l.running)) : null) : state.pump === null ? null : Number(state.pump), state.density)
     if (dual) {
-      const values = state.dual.lanes.flatMap(l => state.dual.ready
-        ? [l.flow, l.meter, l.ec, state.gpioOk ? Number(l.running) : null]
-        : [null,null,null,null])
-      addDual.run(state.ts, ...values)
+      const values = state.dual.lanes.flatMap(l => state.dual.ready && l.station!==null
+        ? [l.flow, l.meter, state.gpioOk ? Number(l.running) : null]
+        : [null,null,null])
+      addDual.run(state.ts, ...values,state.density)
     }
     state.storageOk = true
   } catch (error) {
@@ -269,7 +295,7 @@ async function sample() {
   publish()
 }
 const startedAt = state.ts
-record('info', relayTest ? 'RS485 空載測試，GPIO17 / GPIO27 已關閉' : linked ? 'RS485 聯動測試，GPIO 停用' : simulation ? '模擬模式啟動，水泵停止' : '硬體模式啟動，水泵輸出關閉')
+record('info', production ? '正式運轉 · PORT 2 獨立計量，兩路已關閉' : relayTest ? 'RS485 空載測試，GPIO17 / GPIO27 已關閉' : linked ? 'RS485 聯動測試，GPIO 停用' : simulation ? '模擬模式啟動，水泵停止' : '硬體模式啟動，水泵輸出關閉')
 
 app.use((req, res, next) => {
   if (req.headers.host !== `127.0.0.1:${port}`) return res.sendStatus(403)
@@ -291,7 +317,7 @@ const directories = [
   suppliers.prepare('SELECT id,name FROM recipients WHERE id=?')
 ]
 function lookupPartner(index,id) {
-  if (id == null) return null
+  if (id == null) throw Error(index===1?'請選擇取料商':'請選擇供料商')
   const partner = Number.isSafeInteger(id) && directories[index]?.get(id)
   if (!partner) throw Error('廠商不存在，請重新選擇')
   return partner
@@ -308,6 +334,7 @@ async function startBatch(direction, target, jog = false, requireResume = false,
     throw new Error(`硬體目前設定為 ${directionNames[hardwareDirection]}`)
   }
   const previous = state.batch
+  if(previous?.status==='complete') throw Error('單向批次已達標，請先重設')
   const resume = !jog && previous?.status === 'stopped' && !previous.jog && previous.direction === direction
   if (requireResume && !resume) throw new Error('批次已變更，請確認畫面')
   if (resume) {
@@ -331,16 +358,17 @@ async function startBatch(direction, target, jog = false, requireResume = false,
   const liters = resume ? previous.liters : 0
   const remaining = target - liters
   if (!jog && remaining <= 0) throw new Error('本次已達標，請重設')
-  const partner = resume || jog ? null : lookupPartner(direction==='outbound'?1:0,partnerId)
+  const partner = jog ? null : lookupPartner(direction==='outbound'?1:0,partnerId)
+  if (resume && previous.partner?.id!==partner.id) throw Error('繼續輸送須沿用原廠商')
   const limit = jog ? Number.MAX_SAFE_INTEGER : reading.total + Math.ceil(remaining - 1e-9)
   await setPump(true, { panel: reading.panel, limit, direction })
   singleStart = jog || resume ? null : {
-    before:reading.total, partner, started:Date.now(), direction, station:internalMeter ? 0 : serial.slaveId
+    before:reading.total, partner, density:state.density, started:Date.now(), direction, station:internalMeter ? 0 : serial.slaveId
   }
   baseline = reading.total - liters
   lastTotal = reading.total
   if (linked) Object.assign(state, reading)
-  state.batch = { jog, target, liters, status: 'running', direction }
+  state.batch = { jog, target, liters, status: 'running', direction, partner:resume?previous.partner:partner }
   if (resume) {
     record('info', `繼續輸送（${directionNames[direction]}），已完成 ${Number(liters.toFixed(3))} L，剩餘 ${Number(remaining.toFixed(3))} L`)
     return
@@ -355,6 +383,20 @@ app.post('/api/dual', async (req, res) => {
       if (!session || !dual || closing) throw Error('請登入 RS485 測試模式')
       const client = [...wss.clients].find(c => c.sessionId === session && c.key && c.key === req.body?.relayKey)
       const {action,index,partnerId} = req.body ?? {}
+      if(action==='start'){
+        if(state.batch?.status==='complete') throw Error('單向批次已達標，請先重設')
+        const missing=densityRequirement(req.body.density,state.density) || batchRequirement(req.body.unloaded,partnerId,req.body.target,index===1)
+        if(missing) throw Error(missing)
+      }
+      if(production && action==='start' && (req.body.confirmReal!==true || !state.storageOk))
+        throw Error('正式運轉需確認實體控制及資料庫正常')
+      if(production && action==='start'){
+        if(!state.dual.ready) throw Error('請先確認實表正常')
+        // Recheck the actual meter immediately before energizing an output.
+        await sample()
+        if(!state.storageOk || !state.dual.ready || closing || !auth.authenticated(req))
+          throw Error(state.dual.error || '實體控制條件不符')
+      }
       const partner = action==='start' ? lookupPartner(index,partnerId) : null
       await dual.control(req.body ?? {}, client, partner)
       publish()
@@ -363,6 +405,7 @@ app.post('/api/dual', async (req, res) => {
   } catch (e) { res.status(409).json({error:e.message}) }
 })
 app.post('/api/control', async (req, res) => {
+  if (production) return res.status(409).json({error:'正式運轉請使用雙向輸送頁'})
   const { action, target, rate, direction = 'inbound' } = req.body ?? {}
   if (!['start', 'resume', 'stop', 'reset', 'set-rate'].includes(action)) return res.status(400).json({ error: '不支援的操作' })
   try {
@@ -372,7 +415,7 @@ app.post('/api/control', async (req, res) => {
       if (action === 'reset') {
         if (state.pump !== false) throw new Error('水泵停止後才可重設')
         if (state.batch && state.batch.direction !== direction) throw new Error('請切換至該批次的輸送方向')
-        state.batch = null
+        resetBatch(db,state,densityConfig,finished)
         record('info', '重設本次卸料進度')
       } else if (action === 'set-rate') {
         if (!internalMeter || !Number.isFinite(rate) || rate < 58.333 || rate > 583.333) {
@@ -389,6 +432,8 @@ app.post('/api/control', async (req, res) => {
         }
         await endBatch('stopped', '手動停止液鹼卸料')
       } else {
+        const missing=densityRequirement(req.body.density,state.density) || batchRequirement(req.body.confirmed,req.body.partnerId,target,direction==='outbound',linked)
+        if(missing) throw Error(missing)
         let controller
         if (relayTest) {
           const session = auth.authenticated(req)
@@ -430,7 +475,66 @@ app.get('/api/events', (_, res) => {
   }
   res.json(events)
 })
-app.get('/api/settings', (_, res) => res.json({ mode: config.mode, serial, gpio, period, hardwareDirection }))
+const meterScan = production ? null : detector(resolve('data/port2.json'))
+app.get('/api/settings/port2', (_,res)=>res.json(production ? meter.live() : meterScan.state()))
+app.post('/api/settings/port2', async (req,res)=>{
+  if(production){
+    if(req.body?.action==='live') return res.json(meter.live(req.body.outbound && serial.outboundId || 1))
+    return res.status(409).json({error:'正式運轉由 PORT 2 專用輪詢，禁止掃描'})
+  }
+  if(req.body?.action==='assign'){
+    const {id,counter}=req.body
+    const found=meterScan.state()
+    if(!relayTest || closing || found.status!=='found' || id!==found.candidate ||
+      !Number.isInteger(id) || id<2 || id>247 || !['forward','reverse'].includes(counter)
+      || state.pump!==false || state.dual.busy || !state.gpioOk)
+      return res.status(409).json({error:'請在待機時重新搜尋並確認卸料站號與方向'})
+    writeFileSync(outboundPath+'.tmp',JSON.stringify({id,counter})+'\n',{mode:0o600})
+    renameSync(outboundPath+'.tmp',outboundPath)
+    outbound={id,counter}
+    record('info','下次正式運轉卸料 PORT 2 ID '+id+' '+counter)
+    return res.json({...found,assigned:id})
+  }
+  if(req.body?.action==='live'){
+    if(closing || config.mode==='hardware') return res.status(409).json({error:'PORT 2 無法監看'})
+    return res.json(await meterScan.live())
+  }
+  if (req.body?.action==='stop') meterScan.stop()
+  else if (['start','full','second'].includes(req.body?.action)) {
+    const full=req.body.action==='full'
+    const second=req.body.action==='second'
+    if(second && !relayTest) return res.status(409).json({error:'請在繼電器測試模式搜尋卸料表'})
+    if (full && meterScan.state().status!=='awaiting')
+      return res.status(409).json({error:'請先執行快速搜尋'})
+    if (closing || config.mode==='hardware' || meterScan.state().status==='running')
+      return res.status(409).json({error:'目前無法啟動 PORT 2 偵測'})
+    void meterScan.start(full,second)
+  } else return res.status(400).json({error:'無效操作'})
+  res.json(meterScan.state())
+})
+app.post('/api/settings/density',async(req,res)=>{
+  try{
+    await serialize(()=>{
+      if(closing || !auth.authenticated(req)) throw Error('請重新登入')
+      if(densityLocked(state)) throw Error('請先完成或重設批次再修改密度')
+      state.density=densityConfig.write(req.body?.density)
+      record('info',state.density===null?'已清除流體密度設定':'流體密度設定為 '+state.density+' kg/L')
+      publish()
+    })
+    res.json({density:state.density})
+  }catch(e){res.status(400).json({error:e.message})}
+})
+app.get('/api/settings', (_, res) => res.json({ density:state.density, mode:config.mode, outboundId:production?serial.outboundId:outbound?.id, selected:selectedMode(modePath), serial, gpio, period, hardwareDirection }))
+app.post('/api/settings/mode', async (req,res) => {
+  try {
+    await serialize(() => {
+      if (closing || !auth.authenticated(req)) throw Error('請重新登入')
+      saveMode(modePath, req.body?.mode, state)
+      record('info','下次啟動模式：'+(req.body.mode==='production'?'正式運轉':'RS485 繼電器測試'))
+    })
+    res.json({selected:req.body.mode})
+  } catch(e) { res.status(409).json({error:e.message}) }
+})
 async function exportSamples(req,res) {
   const rows = samples(req.query, 10001)
   if (!rows) return res.status(400).json({ error: '日期範圍無效' })
@@ -438,17 +542,17 @@ async function exportSamples(req,res) {
   const workbook = new ExcelJS.Workbook()
   const sheet = workbook.addWorksheet('流量紀錄')
   if (req.query.dual === '1') {
-    sheet.addRow(['時間（台灣）', ...['進料 ID 02','卸料 ID 03'].flatMap(name =>
-      ['流量 (L/min)','總表 (L)','導電率 (µS/cm)','運轉指令'].map(field => name+' '+field))])
+    sheet.addRow(['時間（台灣）', ...(production?['進料 ID 1',serial.outboundId?'卸料 ID '+serial.outboundId:'卸料未指定']:['進料 ID 02','卸料 ID 03']).flatMap(name =>
+      ['流量 (L/min)','總表 (L)','運轉指令'].map(field => name+' '+field)), '流體密度設定值 (kg/L)'])
     for (const row of rows) {
       sheet.addRow([new Date(row.ts).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false,month:'2-digit',day:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}),
-        ...[2,3].flatMap(i => [row['flow'+i],row['meter'+i],row['ec'+i],row['run'+i] == null ? '未知' : row['run'+i] ? '啟動' : '停止'])])
+        ...[2,3].flatMap(i => [row['flow'+i],row['meter'+i],row['run'+i] == null ? '未知' : row['run'+i] ? '啟動' : '停止']),row.density])
     }
   } else {
-  sheet.addRow(['時間（台灣）', '即時流量 (L/min)', '累積量 (L)', '導電率 (µS/cm)', '水泵輸出'])
+  sheet.addRow(['時間（台灣）', '即時流量 (L/min)', '累積量 (L)', '流體密度設定值 (kg/L)', '水泵輸出'])
   for (const row of rows) {
     sheet.addRow([new Date(row.ts).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }),
-      row.flow, row.total, row.conductivity, row.pump === null ? '未知' : row.pump ? '啟動' : '停止'])
+      row.flow, row.total, row.density, row.pump === null ? '未知' : row.pump ? '啟動' : '停止'])
   }
   }
   return deliver(req,res,req.query.dual==='1'?'NaOH-dual':'water-hmi',Buffer.from(await workbook.xlsx.writeBuffer()))
@@ -495,7 +599,11 @@ function poll() {
   })
 }
 server.listen(port, '127.0.0.1', () => {
-  if (linked) demo = openDemo(state, serialize, startBatch,
+  if ((relayTest || production) && !process.env.HMI_DB) {
+    writeFileSync('data/active-mode.tmp',config.mode,{mode:0o600})
+    renameSync('data/active-mode.tmp','data/active-mode')
+  }
+  if (linked && !production) demo = openDemo(state, serialize, startBatch,
     () => endBatch('stopped', '操作面板停止輸送'), publish)
   console.log(`HMI ${origin} (${config.mode})`)
   poll()
@@ -508,6 +616,7 @@ server.on('error', async error => {
 async function shutdown() {
   if (closing) return
   closing = true
+  meterScan?.stop()
   gmail.close()
   demo?.close()
   clearTimeout(timer)

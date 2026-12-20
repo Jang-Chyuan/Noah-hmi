@@ -47,31 +47,32 @@ onMounted(()=>query())
     <button @click="query()">查詢</button><ExportExcel :mode="mode" :direction="direction" :from="from" :to="to" :dual="dual" @session-ended="emit('session-ended')"/>
   </div>
   <div v-if="error || failure" class="error" role="alert">{{ error || failure }}</div>
-  <small v-if="mode==='completed'">依達標時間由新到舊排列，顯示最近 500 筆。中途停止或續跑的批次不列入。</small>
+  <small v-if="mode==='completed'">依達標時間由新到舊排列，顯示最近 500 筆。中途停止或續跑的批次不列入。重量 = 流體密度 × 本次量。</small>
   <div class="table-wrap">
     <table v-if="mode==='completed'">
-      <thead><tr><th>方向 / 站號</th><th>廠商</th><th>開始前累計 L</th><th>開始時間</th><th>本次量 L</th><th aria-sort="descending">達標時間 ↓</th><th>達標後累計 L</th></tr></thead>
+      <thead><tr><th>方向 / 站號</th><th>廠商</th><th>開始前累計 L</th><th>開始時間</th><th>本次量 L</th><th>流體密度 kg/L</th><th>重量 kg</th><th aria-sort="descending">達標時間 ↓</th><th>達標後累計 L</th></tr></thead>
       <tbody>
         <tr v-for="r in rows" :key="r.id">
           <td>{{ r.direction==='inbound'?'進料':'卸料' }} · {{ r.station?'ID '+String(r.station).padStart(2,'0'):'模擬' }}</td>
           <td class="partner-name">{{ r.partner_name || '未選擇' }}</td>
           <td>{{ amount(r.before_l) }}</td><td>{{ time(r.started) }}</td>
-          <td class="ok">{{ amount(r.liters) }}</td><td>{{ time(r.reached) }}</td><td>{{ amount(r.after_l) }}</td>
+          <td class="ok">{{ amount(r.liters) }}</td>
+          <td>{{ r.density?.toFixed(3) ?? '—' }}</td><td class="ok">{{ amount(r.weight_kg) }}</td><td>{{ time(r.reached) }}</td><td>{{ amount(r.after_l) }}</td>
         </tr>
-        <tr v-if="!rows.length"><td colspan="7">查無達標批次</td></tr>
+        <tr v-if="!rows.length"><td colspan="9">查無達標批次</td></tr>
       </tbody>
     </table>
     <table v-else>
       <thead><tr><th>時間（最新 500 筆）</th>
-        <template v-if="dual"><th>進料 L/min</th><th>進料總表 L</th><th>卸料 L/min</th><th>卸料總表 L</th></template>
-        <template v-else><th>L/min</th><th>L</th><th>µS/cm</th><th>水泵輸出</th></template>
+        <template v-if="dual"><th>進料 L/min</th><th>進料總表 L</th><th>卸料 L/min</th><th>卸料總表 L</th><th>流體密度設定值 kg/L</th></template>
+        <template v-else><th>L/min</th><th>L</th><th>流體密度設定值 kg/L</th><th>水泵輸出</th></template>
       </tr></thead>
       <tbody>
         <tr v-for="r in rows" :key="r.ts"><td>{{ time(r.ts) }}</td>
-          <template v-if="dual"><template v-for="i in [2,3]" :key="i"><td>{{ r['flow'+i]?.toFixed(3) ?? '—' }}</td><td>{{ amount(r['meter'+i]) }}</td></template></template>
-          <template v-else><td>{{ r.flow?.toFixed(2) ?? '—' }}</td><td>{{ amount(r.total) }}</td><td>{{ amount(r.conductivity) }}</td><td>{{ r.pump==null?'未知':r.pump?'啟動':'停止' }}</td></template>
+          <template v-if="dual"><template v-for="i in [2,3]" :key="i"><td>{{ r['flow'+i]?.toFixed(3) ?? '—' }}</td><td>{{ amount(r['meter'+i]) }}</td></template><td>{{ amount(r.density) }}</td></template>
+          <template v-else><td>{{ r.flow?.toFixed(2) ?? '—' }}</td><td>{{ amount(r.total) }}</td><td>{{ amount(r.density) }}</td><td>{{ r.pump==null?'未知':r.pump?'啟動':'停止' }}</td></template>
         </tr>
-        <tr v-if="!rows.length"><td colspan="5">查無紀錄</td></tr>
+        <tr v-if="!rows.length"><td :colspan="dual?6:5">查無紀錄</td></tr>
       </tbody>
     </table>
   </div>

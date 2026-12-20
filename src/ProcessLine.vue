@@ -26,9 +26,9 @@ defineProps({ lanes: Array, stock: String, net: String })
         <text x="67" y="40" class="accent">{{ i?'卸料':'進料' }}</text>
         <text x="67" y="158">Q{{ i+1 }} {{ lane.running?'運轉':'停止' }}</text>
         <rect x="132" y="63" width="104" height="62" rx="9" class="metal"/>
-        <text x="184" y="91" class="accent">{{ lane.flow.toFixed(2) }}</text>
+        <text x="184" y="91" class="accent">{{ lane.station===null?'—':lane.flow.toFixed(2) }}</text>
         <text x="184" y="114" font-size="16">L/min</text>
-        <text x="184" y="158">流量計</text>
+        <text x="184" y="158">{{ lane.station===null?'未指定':'ID '+lane.station }}</text>
       </g>
     </g>
     <rect x="422" y="16" rx="21" width="156" height="168" class="metal"/>

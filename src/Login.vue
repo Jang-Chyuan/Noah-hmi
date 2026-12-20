@@ -4,6 +4,16 @@ import Dual from './Dual.vue'
 import App from './App.vue'
 
 const username = ref(null)
+const production = ref(false)
+async function enter(name) {
+  if (name) {
+    const response=await fetch('/api/settings')
+    if (!response.ok) throw Error('無法取得運作模式')
+    production.value=(await response.json()).mode==='production'
+    if(production.value) openDual()
+  }
+  username.value=name
+}
 const direction = ref(['#/dual','#/dual/history'].includes(location.hash) ? 'dual' : null)
 function home() {
   direction.value = null
@@ -26,7 +36,7 @@ onMounted(async () => {
   try {
     const response = await fetch('/api/session')
     if (!response.ok) throw new Error('無法連線到登入服務')
-    username.value = (await response.json()).username
+    await enter((await response.json()).username)
   } catch {
     error.value = '無法連線到登入服務'
   } finally {
@@ -46,7 +56,7 @@ async function login() {
     })
     const result = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(result.error || '登入失敗')
-    username.value = result.username
+    await enter(result.username)
   } catch (problem) {
     error.value = problem.message
   } finally {
@@ -86,7 +96,7 @@ function sessionEnded() {
     <section class="login-panel direction-panel">
       <h1>NaOH 液鹼輸送控制系統</h1>
       <h2>選擇輸送方向</h2>
-      <button v-for="[key, path, label] in directions" :key="key" class="direction-choice" type="button" @click="direction = key">
+      <button v-for="[key, path, label] in (production ? [] : directions)" :key="key" class="direction-choice" type="button" @click="direction = key">
         <strong>{{ path }}</strong>
         <span>{{ label }}</span>
       </button>

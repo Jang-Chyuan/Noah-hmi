@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 case "${1:-simulation}" in
   simulation) export HMI_CONFIG=config.example.json ;;
   q485-relay) export HMI_CONFIG=config.q485-relay.json ;;
+  production) export HMI_CONFIG=config.production.json ;;
   q485) export HMI_CONFIG=config.q485.json ;;
   *) exit 2 ;;
 esac

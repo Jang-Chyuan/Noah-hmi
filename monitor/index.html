@@ -7,7 +7,7 @@
 <header><strong>NaOH　液鹼輸送</strong><span>唯讀監控</span></header>
 <main>
 <div class="line"><h1>雙向輸送</h1><span id="status">讀取中…</span></div>
-<p>Pi 5　/　RS485 模擬雙表　/　空載測試</p>
+<p id="mode">Pi 5　/　RS485</p>
 <div id="lanes"></div>
 <p>顯示雙向輸送的控制指令，未量測實體馬達轉速。時間採台灣時間。</p>
 <section>
@@ -18,7 +18,7 @@
 <label>方向<select name="direction"><option value="all">全部</option><option value="inbound">進料</option><option value="outbound">卸料</option></select></label>
 <button>查詢</button><a id="export" hidden>下載 Excel</a></form>
 <p id="note"></p>
-<div class="scroll"><table><thead><tr><th>方向</th><th>ID</th><th>廠商</th><th>開始前 L</th><th>開始時間</th><th>本次量 L</th><th>達標時間</th><th>達標後 L</th></tr></thead><tbody></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>方向</th><th>ID</th><th>廠商</th><th>開始前 L</th><th>開始時間</th><th>本次量 L</th><th>流體密度 kg/L</th><th>重量 kg</th><th>達標時間</th><th>達標後 L</th></tr></thead><tbody></tbody></table></div>
 </section>
 <section><h2>警報紀錄 · 最近 8 筆</h2><div id="alarms"></div></section>
 </main></html>

@@ -13,16 +13,17 @@ for(const title of ['運輸車 → 儲存槽','儲存槽 → 運輸車']){
   $('#lanes').append(card)
 }
 function draw(sample,last){
-  const ready=sample && [2,3].every(id=>Number.isFinite(sample['flow'+id]) && sample['run'+id]!=null)
+  const single=previousMode && Number.isFinite(sample?.flow2) && sample?.flow3==null && sample?.run3==null
+  const ready=sample && (single?[2]:[2,3]).every(id=>Number.isFinite(sample['flow'+id]) && sample['run'+id]!=null)
   $('#status').className=ready?'':'warn'
   $('#status').textContent=(ready?'更新於 ':sample?'部分資料異常 ':last?'資料逾時 · 最後更新 ':'監控連線中斷')+(last?clock.format(last):'')
   document.querySelectorAll('article').forEach((card,i)=>{
     const id=i+2,run=sample?.['run'+id]
-    card.querySelector('b').textContent=run==null?'指令未知':run?'運轉指令':'停止指令'
-    card.querySelector('p').textContent='ID 0'+id+'　/　GPIO'+(i?27:17)+'　瞬時流量'
+    card.querySelector('b').textContent=single && i===1?'卸料未指定':run==null?'指令未知':run?'運轉指令':'停止指令'
+    card.querySelector('p').textContent=(previousMode?(i?'卸料表':'進料 ID 1'):'ID 0'+id)+'　/　GPIO'+(i?27:17)+'　瞬時流量'
     card.querySelector('strong').textContent=fmt(sample?.['flow'+id],3)
     card.querySelector('span').textContent='總表 '+fmt(sample?.['meter'+id])+' L'
-    card.querySelector('span:last-child').textContent='導電率 '+fmt(sample?.['ec'+id])+' µS/cm'
+    card.querySelector('span:last-child').textContent='流體密度設定值 '+fmt(sample?.density,3)+' kg/L'
   })
 }
 async function read(url){
@@ -30,9 +31,13 @@ async function read(url){
   if(!r.ok) throw Error(r.status===400?await r.text():'讀取失敗')
   return r.json()
 }
+let previousMode
 async function poll(){
   try{
-    const {sample,last,alarms}=await read('/live')
+    const {sample,last,alarms,production}=await read('/live')
+    if(previousMode!==undefined && previousMode!==production) query()
+    previousMode=production
+    $('#mode').textContent=production?'Pi 5　/　PORT 2 實體流量計　/　正式運轉':'Pi 5　/　PORT 4　/　RS485 繼電器測試（空載）'
     draw(sample,last)
     $('#alarms').replaceChildren(...alarms.map(a=>{
       const row=element('div','')
@@ -56,7 +61,7 @@ async function query(){
     if(current!==search)return
     for(const row of rows){
       const tr=element('tr','')
-      row.forEach((v,i)=>tr.append(element('td',[3,5,7].includes(i)?fmt(v):v)))
+      row.forEach((v,i)=>tr.append(element('td',[3,5,6,7,9].includes(i)?fmt(v,i===6?3:0):v)))
       $('tbody').append(tr)
     }
     $('#note').textContent=rows.length?'依達標時間由新至舊 · '+rows.length+' 筆':'查無達標批次'

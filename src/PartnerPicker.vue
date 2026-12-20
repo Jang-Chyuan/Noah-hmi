@@ -1,18 +1,16 @@
 <script setup>
-import { partnerKey } from './partner.js'
-import { computed, onMounted, ref } from 'vue'
+import RequiredText from './RequiredText.vue'
+import { computed, ref } from 'vue'
 
-const props = defineProps({ directory: String, label: String, username: String, inline: Boolean, locked: Boolean })
+const props = defineProps({ directory: String, label: String, inline: Boolean, locked: Boolean })
 const emit = defineEmits(['session-ended'])
-const storageKey = partnerKey(props.username,props.directory)
-const selected = ref(Number(sessionStorage.getItem(storageKey)))
+const current = defineModel({type:Object,default:null})
 const contacts = ref([])
 const search = ref('')
 const panel = ref(null)
 const input = ref(null)
 const busy = ref(false)
 const error = ref('')
-const current = computed(() => contacts.value.find(c => c.id === selected.value))
 const matches = computed(() => {
   const term = search.value.trim().toLowerCase()
   return contacts.value.filter(c => [c.name,c.phone,c.address].some(v => v.toLowerCase().includes(term)))
@@ -41,23 +39,22 @@ function open() {
 }
 function select(row) {
   if (props.locked) return
-  selected.value = row?.id ?? 0
-  if (row) sessionStorage.setItem(storageKey, String(row.id))
-  else sessionStorage.removeItem(storageKey)
+  current.value = row ? {id:row.id,name:row.name} : null
   panel.value.hidePopover()
 }
-onMounted(() => { if (selected.value) load() })
+
 </script>
 
 <template>
   <button type="button" class="partner" :class="[directory,{inline}]" :disabled="locked" aria-haspopup="dialog"
     :title="current ? label+'：'+current.name : '選擇'+label" @click="open">
-    <span>{{ label }} ▾</span><strong v-if="current">{{ current.name }}</strong>
+    <RequiredText :value="current?.id">{{ label }} ▾</RequiredText>
+    <strong v-show="current"><RequiredText :value="current?.id">{{ current?.name }}</RequiredText></strong>
   </button>
   <section ref="panel" class="picker" popover="auto" role="dialog" :aria-label="'選擇'+label">
     <div class="bar">
       <h2>選擇{{ label }}</h2>
-      <button v-if="selected" type="button" @click="select(null)">清除選擇</button>
+      <button v-if="current" type="button" @click="select(null)">清除選擇</button>
       <button type="button" @click="panel.hidePopover()">關閉</button>
     </div>
     <input ref="input" v-model="search" type="search" :aria-label="'搜尋'+label" placeholder="搜尋名稱、電話或地址">
@@ -67,8 +64,8 @@ onMounted(() => { if (selected.value) load() })
       <p v-else-if="!contacts.length">尚無{{ label }}資料，請到「設定 → SQLite → {{ label }}」新增。</p>
       <p v-else-if="!matches.length">查無符合的{{ label }}</p>
       <button v-for="row in busy || error ? [] : matches" :key="row.id" type="button"
-        :aria-pressed="selected===row.id" @click="select(row)">
-        <strong>{{ selected===row.id?'✓ ':'' }}{{ row.name }}</strong>
+        :aria-pressed="current?.id===row.id" @click="select(row)">
+        <strong>{{ current?.id===row.id?'✓ ':'' }}{{ row.name }}</strong>
         <span>{{ row.phone }}</span><small>{{ row.address }}</small>
       </button>
     </div>
